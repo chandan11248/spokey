@@ -1,0 +1,76 @@
+# Builds and tests Spokey on GitHub's own Macs. A version tag such as v1.0.0 also publishes the download,
+# so everybody can check that it was made from the source code in this repository.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the tests
+        run: swift test -c release
+      - name: Build the app
+        run: |
+          SIGN_AS=- ./build.sh
+          ditto -c -k --keepParent Spokey.app Spokey.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Spokey
+          path: Spokey.zip
+
+  try-it:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Spokey
+      - uses: actions/cache@v6
+        with:
+          path: ~/Library/Application Support/Spokey
+          key: parakeet-tdt-0.6b-v3
+      - name: Turn a spoken sentence into text
+        run: |
+          ditto -x -k Spokey.zip .
+          codesign --verify --strict Spokey.app
+          say -o hello.wav --data-format=LEI16@16000 "Please send the report to the team by Friday."
+          Spokey.app/Contents/MacOS/Spokey --transcribe hello.wav | tee heard.txt
+          grep -qi "send the report to the team by friday" heard.txt
+      - name: Open the app and see that it keeps running
+        run: |
+          open Spokey.app
+          sleep 15
+          pgrep -x Spokey
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: try-it
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Spokey
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: Spokey.zip
+      - run: gh release create "$GITHUB_REF_NAME" Spokey.zip --title "Spokey ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
